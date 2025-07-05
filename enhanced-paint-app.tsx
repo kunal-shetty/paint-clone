@@ -283,12 +283,12 @@ export default function Component() {
       const vh = window.innerHeight
 
       // Calculate responsive dimensions with padding
-      const maxWidth = Math.min(vw - 40, 1200) // Max 1200px, min 40px padding
-      const maxHeight = Math.min(vh - 40, 800) // Max 800px, min 40px padding
+      const maxWidth = Math.min(vw - 20, 1200) // Reduced padding for mobile
+      const maxHeight = Math.min(vh - 20, 800) // Reduced padding for mobile
 
-      // Minimum sizes
-      const minWidth = Math.max(maxWidth, 600)
-      const minHeight = Math.max(maxHeight, 400)
+      // Minimum sizes - smaller for mobile
+      const minWidth = Math.max(maxWidth, vw < 768 ? 320 : 600)
+      const minHeight = Math.max(maxHeight, vh < 768 ? 400 : 400)
 
       setWindowSize({
         width: minWidth,
@@ -302,8 +302,8 @@ export default function Component() {
   }, [])
 
   // Calculate canvas size based on window size
-  const canvasWidth = Math.max(windowSize.width - 100, 500)
-  const canvasHeight = Math.max(windowSize.height - 300, 300)
+  const canvasWidth = Math.max(windowSize.width - 40, 280)
+  const canvasHeight = Math.max(windowSize.height - 280, 200)
 
   // Initialize canvas and save initial state
   useEffect(() => {
@@ -332,13 +332,34 @@ export default function Component() {
     }
   }, [canvasWidth, canvasHeight])
 
-  const getMousePos = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Unified function to get coordinates from mouse or touch events
+  const getEventPos = useCallback((e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current
     if (!canvas) return { x: 0, y: 0 }
+
     const rect = canvas.getBoundingClientRect()
+    let clientX: number, clientY: number
+
+    if ("touches" in e) {
+      // Touch event
+      if (e.touches.length > 0) {
+        clientX = e.touches[0].clientX
+        clientY = e.touches[0].clientY
+      } else if (e.changedTouches.length > 0) {
+        clientX = e.changedTouches[0].clientX
+        clientY = e.changedTouches[0].clientY
+      } else {
+        return { x: 0, y: 0 }
+      }
+    } else {
+      // Mouse event
+      clientX = e.clientX
+      clientY = e.clientY
+    }
+
     return {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
+      x: clientX - rect.left,
+      y: clientY - rect.top,
     }
   }, [])
 
@@ -382,14 +403,20 @@ export default function Component() {
     [tool, color, brushSize],
   )
 
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Unified start drawing function for mouse and touch
+  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (dragging) return // Prevent drawing while dragging window
+
+    // Prevent default touch behaviors
+    if ("touches" in e) {
+      e.preventDefault()
+    }
 
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
 
-    const pos = getMousePos(e)
+    const pos = getEventPos(e)
     setStartPos(pos)
     setCurrentPos(pos)
     setIsDrawing(true)
@@ -408,13 +435,20 @@ export default function Component() {
     }
   }
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Unified draw function for mouse and touch
+  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (!isDrawing || dragging) return
+
+    // Prevent default touch behaviors
+    if ("touches" in e) {
+      e.preventDefault()
+    }
+
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
 
-    const pos = getMousePos(e)
+    const pos = getEventPos(e)
     setCurrentPos(pos)
 
     switch (tool) {
@@ -444,15 +478,22 @@ export default function Component() {
     }
   }
 
-  const stopDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Unified stop drawing function for mouse and touch
+  const stopDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (!isDrawing || dragging || tool === "fill") return
+
+    // Prevent default touch behaviors
+    if ("touches" in e) {
+      e.preventDefault()
+    }
+
     const canvas = canvasRef.current
     const previewCanvas = previewCanvasRef.current
     const context = canvas?.getContext("2d")
     const previewContext = previewCanvas?.getContext("2d")
     if (!context) return
 
-    const pos = getMousePos(e)
+    const pos = getEventPos(e)
 
     // Clear preview
     if (previewContext && previewCanvas) {
@@ -491,23 +532,44 @@ export default function Component() {
     setTimeout(() => saveState(), 10)
   }
 
-  const startDragging = (e: React.MouseEvent<HTMLDivElement>) => {
+  const startDragging = (e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
     e.preventDefault()
     setDragging(true)
     const rect = containerRef.current?.getBoundingClientRect()
     if (rect) {
+      let clientX: number, clientY: number
+
+      if ("touches" in e) {
+        clientX = e.touches[0].clientX
+        clientY = e.touches[0].clientY
+      } else {
+        clientX = e.clientX
+        clientY = e.clientY
+      }
+
       setPosition({
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
+        x: clientX - rect.left,
+        y: clientY - rect.top,
       })
     }
   }
 
-  const onDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+  const onDrag = (e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
     if (dragging && containerRef.current) {
       e.preventDefault()
-      const left = e.clientX - position.x
-      const top = e.clientY - position.y
+
+      let clientX: number, clientY: number
+
+      if ("touches" in e) {
+        clientX = e.touches[0].clientX
+        clientY = e.touches[0].clientY
+      } else {
+        clientX = e.clientX
+        clientY = e.clientY
+      }
+
+      const left = clientX - position.x
+      const top = clientY - position.y
       containerRef.current.style.left = `${left}px`
       containerRef.current.style.top = `${top}px`
       containerRef.current.style.transform = "none"
@@ -613,7 +675,7 @@ export default function Component() {
   }
 
   return (
-    <div className="h-screen bg-teal-600 overflow-hidden p-4">
+    <div className="h-screen bg-teal-600 overflow-hidden p-2 sm:p-4">
       <div
         ref={containerRef}
         className="bg-gray-200 border-2 border-white shadow-xl mx-auto"
@@ -627,6 +689,7 @@ export default function Component() {
           top: "0",
           left: "0",
           transform: "none",
+          touchAction: "none", // Prevent default touch behaviors
         }}
       >
         {/* Title Bar */}
@@ -636,6 +699,9 @@ export default function Component() {
           onMouseMove={onDrag}
           onMouseUp={stopDragging}
           onMouseLeave={stopDragging}
+          onTouchStart={startDragging}
+          onTouchMove={onDrag}
+          onTouchEnd={stopDragging}
         >
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium truncate">{fileName} - Paint</span>
@@ -752,11 +818,11 @@ export default function Component() {
         <div className="bg-gray-300 p-2 border-b border-gray-400">
           <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-2">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-medium">File:</span>
+              <span className="text-xs font-medium hidden sm:inline">File:</span>
               <Input
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                className="w-24 sm:w-32 h-7 text-xs border border-gray-500"
+                className="w-20 sm:w-32 h-7 text-xs border border-gray-500"
                 placeholder="File name"
               />
             </div>
@@ -781,7 +847,7 @@ export default function Component() {
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-medium">Size:</span>
+              <span className="text-xs font-medium hidden sm:inline">Size:</span>
               <Input
                 type="number"
                 value={brushSize}
@@ -803,7 +869,7 @@ export default function Component() {
                 <Button
                   key={t.id}
                   variant="ghost"
-                  className={`w-7 h-7 sm:w-8 sm:h-8 p-0 min-w-0 border transition-all ${
+                  className={`w-8 h-8 sm:w-9 sm:h-9 p-0 min-w-0 border transition-all ${
                     tool === t.id
                       ? "bg-gray-500 border-gray-600 shadow-inner text-white"
                       : "bg-gray-200 border-gray-400 hover:bg-gray-400"
@@ -823,8 +889,9 @@ export default function Component() {
           <div
             className="flex-grow overflow-auto border-2 border-gray-500 bg-white relative"
             style={{
-              minHeight: "200px",
+              minHeight: "150px",
               maxHeight: `${canvasHeight}px`,
+              touchAction: "none", // Prevent scrolling on touch
             }}
           >
             <canvas
@@ -835,15 +902,24 @@ export default function Component() {
               onMouseMove={draw}
               onMouseUp={stopDrawing}
               onMouseLeave={stopDrawing}
+              onTouchStart={startDrawing}
+              onTouchMove={draw}
+              onTouchEnd={stopDrawing}
               className="cursor-crosshair block absolute"
-              style={{ imageRendering: "pixelated" }}
+              style={{
+                imageRendering: "pixelated",
+                touchAction: "none", // Prevent default touch behaviors
+              }}
             />
             <canvas
               ref={previewCanvasRef}
               width={canvasWidth}
               height={canvasHeight}
               className="cursor-crosshair block absolute pointer-events-none"
-              style={{ imageRendering: "pixelated" }}
+              style={{
+                imageRendering: "pixelated",
+                touchAction: "none",
+              }}
             />
           </div>
         </div>
@@ -856,7 +932,7 @@ export default function Component() {
                 <Button
                   key={c}
                   variant="ghost"
-                  className={`w-5 h-5 sm:w-6 sm:h-6 p-0 min-w-0 border-2 transition-all ${
+                  className={`w-6 h-6 sm:w-7 sm:h-7 p-0 min-w-0 border-2 transition-all ${
                     color === c ? "border-black shadow-lg scale-110" : "border-gray-500 hover:border-gray-700"
                   }`}
                   style={{ backgroundColor: c }}
