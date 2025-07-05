@@ -273,6 +273,38 @@ export default function Component() {
     }
   }, [history, historyStep])
 
+  // Add responsive state and effects
+  const [windowSize, setWindowSize] = useState({ width: 900, height: 600 })
+
+  // Responsive sizing effect
+  useEffect(() => {
+    const updateSize = () => {
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+
+      // Calculate responsive dimensions with padding
+      const maxWidth = Math.min(vw - 40, 1200) // Max 1200px, min 40px padding
+      const maxHeight = Math.min(vh - 40, 800) // Max 800px, min 40px padding
+
+      // Minimum sizes
+      const minWidth = Math.max(maxWidth, 600)
+      const minHeight = Math.max(maxHeight, 400)
+
+      setWindowSize({
+        width: minWidth,
+        height: minHeight,
+      })
+    }
+
+    updateSize()
+    window.addEventListener("resize", updateSize)
+    return () => window.removeEventListener("resize", updateSize)
+  }, [])
+
+  // Calculate canvas size based on window size
+  const canvasWidth = Math.max(windowSize.width - 100, 500)
+  const canvasHeight = Math.max(windowSize.height - 300, 300)
+
   // Initialize canvas and save initial state
   useEffect(() => {
     const canvas = canvasRef.current
@@ -281,6 +313,10 @@ export default function Component() {
     const previewContext = previewCanvas?.getContext("2d")
 
     if (context && canvas) {
+      // Update canvas size
+      canvas.width = canvasWidth
+      canvas.height = canvasHeight
+
       context.fillStyle = "#FFFFFF"
       context.fillRect(0, 0, canvas.width, canvas.height)
 
@@ -291,10 +327,10 @@ export default function Component() {
     }
 
     if (previewContext && previewCanvas) {
-      previewCanvas.width = canvas?.width || 2000
-      previewCanvas.height = canvas?.height || 2000
+      previewCanvas.width = canvasWidth
+      previewCanvas.height = canvasHeight
     }
-  }, [])
+  }, [canvasWidth, canvasHeight])
 
   const getMousePos = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current
@@ -577,16 +613,20 @@ export default function Component() {
   }
 
   return (
-    <div className="h-screen bg-teal-600 overflow-hidden">
+    <div className="h-screen bg-teal-600 overflow-hidden p-4">
       <div
         ref={containerRef}
-        className="absolute bg-gray-200 border-2 border-white shadow-xl"
+        className="bg-gray-200 border-2 border-white shadow-xl mx-auto"
         style={{
-          width: "900px",
-          left: "50%",
-          top: "50%",
-          transform: "translate(-50%, -50%)",
+          width: `${windowSize.width}px`,
+          height: `${windowSize.height}px`,
+          maxWidth: "100%",
+          maxHeight: "100%",
           userSelect: "none",
+          position: "relative",
+          top: "0",
+          left: "0",
+          transform: "none",
         }}
       >
         {/* Title Bar */}
@@ -598,9 +638,9 @@ export default function Component() {
           onMouseLeave={stopDragging}
         >
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium">{fileName} - Paint</span>
+            <span className="text-sm font-medium truncate">{fileName} - Paint</span>
           </div>
-          <div className="flex gap-1">
+          <div className="flex gap-1 flex-shrink-0">
             <Button
               variant="ghost"
               className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold"
@@ -622,10 +662,10 @@ export default function Component() {
         </div>
 
         {/* Menu Bar */}
-        <div className="bg-gray-300 px-2 py-1 text-sm flex gap-4 border-b border-gray-400">
+        <div className="bg-gray-300 px-2 py-1 text-sm flex flex-wrap gap-2 sm:gap-4 border-b border-gray-400">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 File
               </Button>
             </DropdownMenuTrigger>
@@ -640,7 +680,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 Edit
               </Button>
             </DropdownMenuTrigger>
@@ -660,7 +700,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 View
               </Button>
             </DropdownMenuTrigger>
@@ -673,7 +713,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 Image
               </Button>
             </DropdownMenuTrigger>
@@ -686,7 +726,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 Options
               </Button>
             </DropdownMenuTrigger>
@@ -697,7 +737,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
                 Help
               </Button>
             </DropdownMenuTrigger>
@@ -710,18 +750,18 @@ export default function Component() {
 
         {/* Toolbar */}
         <div className="bg-gray-300 p-2 border-b border-gray-400">
-          <div className="flex items-center gap-4 mb-2">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium">File:</span>
               <Input
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                className="w-32 h-7 text-xs border border-gray-500"
+                className="w-24 sm:w-32 h-7 text-xs border border-gray-500"
                 placeholder="File name"
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1">
               <Button
                 onClick={undo}
                 disabled={historyStep <= 0}
@@ -746,24 +786,24 @@ export default function Component() {
                 type="number"
                 value={brushSize}
                 onChange={(e) => setBrushSize(Math.max(1, Number(e.target.value)))}
-                className="w-16 h-7 text-xs border border-gray-500"
+                className="w-12 sm:w-16 h-7 text-xs border border-gray-500"
                 min="1"
                 max="50"
               />
-              <span className="text-xs">px</span>
+              <span className="text-xs hidden sm:inline">px</span>
             </div>
           </div>
 
-          {/* Tool Panel - Now horizontal */}
-          <div className="flex items-center gap-1 mb-2">
-            <span className="text-xs font-medium mr-2">Tools:</span>
+          {/* Tool Panel - Responsive horizontal layout */}
+          <div className="flex flex-wrap items-center gap-1 mb-2">
+            <span className="text-xs font-medium mr-2 hidden sm:inline">Tools:</span>
             {tools.map((t) => {
               const IconComponent = t.icon
               return (
                 <Button
                   key={t.id}
                   variant="ghost"
-                  className={`w-8 h-8 p-0 min-w-0 border transition-all ${
+                  className={`w-7 h-7 sm:w-8 sm:h-8 p-0 min-w-0 border transition-all ${
                     tool === t.id
                       ? "bg-gray-500 border-gray-600 shadow-inner text-white"
                       : "bg-gray-200 border-gray-400 hover:bg-gray-400"
@@ -778,16 +818,19 @@ export default function Component() {
           </div>
         </div>
 
-        <div className="flex">
+        <div className="flex flex-col" style={{ height: `${windowSize.height - 200}px` }}>
           {/* Canvas Area */}
           <div
             className="flex-grow overflow-auto border-2 border-gray-500 bg-white relative"
-            style={{ width: "820px", height: "500px" }}
+            style={{
+              minHeight: "200px",
+              maxHeight: `${canvasHeight}px`,
+            }}
           >
             <canvas
               ref={canvasRef}
-              width={2000}
-              height={2000}
+              width={canvasWidth}
+              height={canvasHeight}
               onMouseDown={startDrawing}
               onMouseMove={draw}
               onMouseUp={stopDrawing}
@@ -797,8 +840,8 @@ export default function Component() {
             />
             <canvas
               ref={previewCanvasRef}
-              width={2000}
-              height={2000}
+              width={canvasWidth}
+              height={canvasHeight}
               className="cursor-crosshair block absolute pointer-events-none"
               style={{ imageRendering: "pixelated" }}
             />
@@ -807,13 +850,13 @@ export default function Component() {
 
         {/* Color Palette */}
         <div className="bg-gray-300 p-2 border-t border-gray-400">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-4">
             <div className="flex flex-wrap gap-1">
               {colors.map((c) => (
                 <Button
                   key={c}
                   variant="ghost"
-                  className={`w-6 h-6 p-0 min-w-0 border-2 transition-all ${
+                  className={`w-5 h-5 sm:w-6 sm:h-6 p-0 min-w-0 border-2 transition-all ${
                     color === c ? "border-black shadow-lg scale-110" : "border-gray-500 hover:border-gray-700"
                   }`}
                   style={{ backgroundColor: c }}
@@ -822,26 +865,32 @@ export default function Component() {
                 />
               ))}
             </div>
-            <div className="flex items-center gap-3 ml-4">
+            <div className="flex items-center gap-3 ml-2">
               <div className="flex flex-col items-center">
-                <div className="w-10 h-10 border-2 border-black shadow-inner" style={{ backgroundColor: color }}></div>
-                <span className="text-xs mt-1 font-mono">{color}</span>
+                <div
+                  className="w-8 h-8 sm:w-10 sm:h-10 border-2 border-black shadow-inner"
+                  style={{ backgroundColor: color }}
+                ></div>
+                <span className="text-xs mt-1 font-mono hidden sm:block">{color}</span>
               </div>
             </div>
           </div>
         </div>
 
         {/* Status Bar */}
-        <div className="bg-gray-300 px-2 py-1 text-xs border-t border-gray-400 flex justify-between items-center">
-          <span>For Help, click Help Topics on the Help Menu.</span>
-          <div className="flex gap-4">
+        <div className="bg-gray-300 px-2 py-1 text-xs border-t border-gray-400 flex flex-wrap justify-between items-center gap-2">
+          <span className="hidden sm:block">For Help, click Help Topics on the Help Menu.</span>
+          <span className="sm:hidden">Help in Help Menu</span>
+          <div className="flex flex-wrap gap-2 sm:gap-4 text-xs">
             <span>
-              Tool: <strong>{tools.find((t) => t.id === tool)?.name}</strong>
+              <strong className="hidden sm:inline">Tool: </strong>
+              <strong>{tools.find((t) => t.id === tool)?.name}</strong>
             </span>
             <span>
-              Size: <strong>{brushSize}px</strong>
+              <strong className="hidden sm:inline">Size: </strong>
+              <strong>{brushSize}px</strong>
             </span>
-            <span>
+            <span className="hidden sm:block">
               History:{" "}
               <strong>
                 {historyStep + 1}/{history.length}
