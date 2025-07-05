@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
+import { Undo, Redo } from "lucide-react"
 
 const colors = [
   "#000000",
@@ -67,12 +68,68 @@ export default function Component() {
   const [startPos, setStartPos] = useState({ x: 0, y: 0 })
   const [brushSize, setBrushSize] = useState(2)
 
+  // Undo/Redo state
+  const [history, setHistory] = useState<ImageData[]>([])
+  const [historyStep, setHistoryStep] = useState(-1)
+
+  // Save canvas state to history
+  const saveState = useCallback(() => {
+    const canvas = canvasRef.current
+    const context = canvas?.getContext("2d")
+    if (!context || !canvas) return
+
+    const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
+    const newHistory = history.slice(0, historyStep + 1)
+    newHistory.push(imageData)
+
+    // Limit history to 50 states to prevent memory issues
+    if (newHistory.length > 50) {
+      newHistory.shift()
+    } else {
+      setHistoryStep(historyStep + 1)
+    }
+
+    setHistory(newHistory)
+  }, [history, historyStep])
+
+  // Undo function
+  const undo = useCallback(() => {
+    if (historyStep > 0) {
+      const canvas = canvasRef.current
+      const context = canvas?.getContext("2d")
+      if (!context || !canvas) return
+
+      setHistoryStep(historyStep - 1)
+      const imageData = history[historyStep - 1]
+      context.putImageData(imageData, 0, 0)
+    }
+  }, [history, historyStep])
+
+  // Redo function
+  const redo = useCallback(() => {
+    if (historyStep < history.length - 1) {
+      const canvas = canvasRef.current
+      const context = canvas?.getContext("2d")
+      if (!context || !canvas) return
+
+      setHistoryStep(historyStep + 1)
+      const imageData = history[historyStep + 1]
+      context.putImageData(imageData, 0, 0)
+    }
+  }, [history, historyStep])
+
+  // Initialize canvas and save initial state
   useEffect(() => {
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
-    if (context) {
+    if (context && canvas) {
       context.fillStyle = "#FFFFFF"
       context.fillRect(0, 0, canvas.width, canvas.height)
+
+      // Save initial state
+      const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
+      setHistory([imageData])
+      setHistoryStep(0)
     }
   }, [])
 
@@ -87,6 +144,8 @@ export default function Component() {
   }, [])
 
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (dragging) return // Prevent drawing while dragging window
+
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
@@ -102,7 +161,7 @@ export default function Component() {
   }
 
   const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing) return
+    if (!isDrawing || dragging) return
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
@@ -116,6 +175,7 @@ export default function Component() {
         context.strokeStyle = color
         context.lineWidth = tool === "pencil" ? 1 : brushSize
         context.lineCap = "round"
+        context.lineJoin = "round"
         context.stroke()
         break
       case "eraser":
@@ -123,13 +183,14 @@ export default function Component() {
         context.strokeStyle = "#FFFFFF"
         context.lineWidth = 20
         context.lineCap = "round"
+        context.lineJoin = "round"
         context.stroke()
         break
     }
   }
 
   const stopDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing) return
+    if (!isDrawing || dragging) return
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
@@ -143,6 +204,7 @@ export default function Component() {
         context.lineTo(pos.x, pos.y)
         context.strokeStyle = color
         context.lineWidth = brushSize
+        context.lineCap = "round"
         context.stroke()
         break
       case "rectangle":
@@ -161,31 +223,36 @@ export default function Component() {
         context.stroke()
         break
       case "fill":
-        // Simple flood fill implementation would go here
         context.fillStyle = color
         context.fillRect(0, 0, canvas.width, canvas.height)
         break
     }
 
     setIsDrawing(false)
+    // Save state after drawing is complete
+    setTimeout(() => saveState(), 10)
   }
 
   const startDragging = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault()
     setDragging(true)
-    setPosition({
-      x: e.clientX - (containerRef.current?.offsetLeft || 0),
-      y: e.clientY - (containerRef.current?.offsetTop || 0),
-    })
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (rect) {
+      setPosition({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      })
+    }
   }
 
   const onDrag = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (dragging) {
+    if (dragging && containerRef.current) {
+      e.preventDefault()
       const left = e.clientX - position.x
       const top = e.clientY - position.y
-      if (containerRef.current) {
-        containerRef.current.style.left = `${left}px`
-        containerRef.current.style.top = `${top}px`
-      }
+      containerRef.current.style.left = `${left}px`
+      containerRef.current.style.top = `${top}px`
+      containerRef.current.style.transform = "none"
     }
   }
 
@@ -203,6 +270,10 @@ export default function Component() {
         if (context) {
           context.fillStyle = "#FFFFFF"
           context.fillRect(0, 0, canvas.width, canvas.height)
+          // Reset history
+          const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
+          setHistory([imageData])
+          setHistoryStep(0)
         }
         setFileName("untitled")
         break
@@ -225,8 +296,11 @@ export default function Component() {
               img.onload = () => {
                 const ctx = canvas.getContext("2d")
                 if (ctx) {
-                  ctx.clearRect(0, 0, canvas.width, canvas.height)
+                  ctx.fillStyle = "#FFFFFF"
+                  ctx.fillRect(0, 0, canvas.width, canvas.height)
                   ctx.drawImage(img, 0, 0)
+                  // Save state after loading image
+                  setTimeout(() => saveState(), 10)
                 }
               }
               img.src = event.target?.result as string
@@ -240,12 +314,40 @@ export default function Component() {
     }
   }
 
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        switch (e.key.toLowerCase()) {
+          case "z":
+            e.preventDefault()
+            if (e.shiftKey) {
+              redo()
+            } else {
+              undo()
+            }
+            break
+          case "y":
+            e.preventDefault()
+            redo()
+            break
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [undo, redo])
+
   if (isMinimized) {
     return (
       <div className="h-screen bg-teal-600 overflow-hidden">
         <div className="absolute bottom-4 left-4">
-          <Button onClick={() => setIsMinimized(false)} className="bg-gray-300 text-black hover:bg-gray-400 px-4 py-2">
-            {fileName} - Paint
+          <Button
+            onClick={() => setIsMinimized(false)}
+            className="bg-gray-300 text-black hover:bg-gray-400 px-4 py-2 shadow-lg border border-gray-500"
+          >
+            📄 {fileName} - Paint
           </Button>
         </div>
       </div>
@@ -256,34 +358,40 @@ export default function Component() {
     <div className="h-screen bg-teal-600 overflow-hidden">
       <div
         ref={containerRef}
-        className="absolute bg-gray-200 border-2 border-white shadow-md"
-        style={{ width: "900px", left: "50%", top: "50%", transform: "translate(-50%, -50%)" }}
+        className="absolute bg-gray-200 border-2 border-white shadow-xl"
+        style={{
+          width: "900px",
+          left: "50%",
+          top: "50%",
+          transform: "translate(-50%, -50%)",
+          userSelect: "none",
+        }}
       >
         {/* Title Bar */}
         <div
-          className="bg-blue-900 text-white px-2 py-1 flex justify-between items-center cursor-move"
+          className="bg-gradient-to-r from-blue-900 to-blue-800 text-white px-2 py-1 flex justify-between items-center cursor-move select-none"
           onMouseDown={startDragging}
           onMouseMove={onDrag}
           onMouseUp={stopDragging}
           onMouseLeave={stopDragging}
         >
           <div className="flex items-center gap-2">
-            <span className="text-sm">{fileName} - Paint</span>
+            <span className="text-sm font-medium">{fileName} - Paint</span>
           </div>
           <div className="flex gap-1">
             <Button
               variant="ghost"
-              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs"
+              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold"
               onClick={() => setIsMinimized(true)}
             >
-              _
+              −
             </Button>
-            <Button variant="ghost" className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs">
+            <Button variant="ghost" className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold">
               □
             </Button>
             <Button
               variant="ghost"
-              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs"
+              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-red-600 text-xs font-bold"
               onClick={() => window.close()}
             >
               ×
@@ -292,10 +400,10 @@ export default function Component() {
         </div>
 
         {/* Menu Bar */}
-        <div className="bg-gray-300 px-2 py-1 text-sm flex gap-4">
+        <div className="bg-gray-300 px-2 py-1 text-sm flex gap-4 border-b border-gray-400">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 File
               </Button>
             </DropdownMenuTrigger>
@@ -310,13 +418,17 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 Edit
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem>Undo</DropdownMenuItem>
-              <DropdownMenuItem>Redo</DropdownMenuItem>
+              <DropdownMenuItem onClick={undo} disabled={historyStep <= 0}>
+                Undo
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={redo} disabled={historyStep >= history.length - 1}>
+                Redo
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem>Cut</DropdownMenuItem>
               <DropdownMenuItem>Copy</DropdownMenuItem>
@@ -326,7 +438,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 View
               </Button>
             </DropdownMenuTrigger>
@@ -339,7 +451,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 Image
               </Button>
             </DropdownMenuTrigger>
@@ -352,7 +464,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 Options
               </Button>
             </DropdownMenuTrigger>
@@ -363,7 +475,7 @@ export default function Component() {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-sm">
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
                 Help
               </Button>
             </DropdownMenuTrigger>
@@ -376,37 +488,63 @@ export default function Component() {
 
         {/* Toolbar */}
         <div className="bg-gray-300 p-2 border-b border-gray-400">
-          <div className="flex items-center gap-2 mb-2">
-            <Input
-              value={fileName}
-              onChange={(e) => setFileName(e.target.value)}
-              className="w-32 h-6 text-xs"
-              placeholder="File name"
-            />
-            <div className="flex items-center gap-1">
-              <span className="text-xs">Size:</span>
+          <div className="flex items-center gap-4 mb-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium">File:</span>
+              <Input
+                value={fileName}
+                onChange={(e) => setFileName(e.target.value)}
+                className="w-32 h-7 text-xs border border-gray-500"
+                placeholder="File name"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                onClick={undo}
+                disabled={historyStep <= 0}
+                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                title="Undo (Ctrl+Z)"
+              >
+                <Undo className="w-3 h-3" />
+              </Button>
+              <Button
+                onClick={redo}
+                disabled={historyStep >= history.length - 1}
+                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                title="Redo (Ctrl+Y)"
+              >
+                <Redo className="w-3 h-3" />
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium">Size:</span>
               <Input
                 type="number"
                 value={brushSize}
-                onChange={(e) => setBrushSize(Number(e.target.value))}
-                className="w-12 h-6 text-xs"
+                onChange={(e) => setBrushSize(Math.max(1, Number(e.target.value)))}
+                className="w-16 h-7 text-xs border border-gray-500"
                 min="1"
                 max="50"
               />
+              <span className="text-xs">px</span>
             </div>
           </div>
         </div>
 
         <div className="flex">
           {/* Tool Panel */}
-          <div className="w-16 bg-gray-300 p-1 border-r border-gray-400">
+          <div className="w-20 bg-gray-300 p-2 border-r border-gray-400">
             <div className="grid grid-cols-2 gap-1">
               {tools.map((t) => (
                 <Button
                   key={t.id}
                   variant="ghost"
-                  className={`w-7 h-7 p-0 min-w-0 text-xs ${
-                    tool === t.id ? "bg-gray-400 border border-gray-500 shadow-inner" : ""
+                  className={`w-8 h-8 p-0 min-w-0 text-sm border transition-all ${
+                    tool === t.id
+                      ? "bg-gray-500 border-gray-600 shadow-inner text-white"
+                      : "bg-gray-200 border-gray-400 hover:bg-gray-400"
                   }`}
                   onClick={() => setTool(t.id)}
                   title={t.name}
@@ -418,7 +556,10 @@ export default function Component() {
           </div>
 
           {/* Canvas Area */}
-          <div className="flex-grow overflow-auto border border-gray-400" style={{ width: "724px", height: "500px" }}>
+          <div
+            className="flex-grow overflow-auto border-2 border-gray-500 bg-white"
+            style={{ width: "720px", height: "500px" }}
+          >
             <canvas
               ref={canvasRef}
               width={2000}
@@ -426,35 +567,56 @@ export default function Component() {
               onMouseDown={startDrawing}
               onMouseMove={draw}
               onMouseUp={stopDrawing}
-              onMouseOut={stopDrawing}
-              className="cursor-crosshair"
+              onMouseLeave={stopDrawing}
+              className="cursor-crosshair block"
+              style={{ imageRendering: "pixelated" }}
             />
           </div>
         </div>
 
         {/* Color Palette */}
-        <div className="flex bg-gray-300 p-2 border-t border-gray-400">
-          <div className="flex flex-wrap gap-1">
-            {colors.map((c) => (
-              <Button
-                key={c}
-                variant="ghost"
-                className={`w-6 h-6 p-0 min-w-0 border ${color === c ? "ring-2 ring-gray-600" : "border-gray-400"}`}
-                style={{ backgroundColor: c }}
-                onClick={() => setColor(c)}
-              />
-            ))}
-          </div>
-          <div className="ml-4 flex items-center gap-2">
-            <div className="w-8 h-8 border-2 border-gray-600" style={{ backgroundColor: color }}></div>
-            <span className="text-xs">Current: {color}</span>
+        <div className="bg-gray-300 p-2 border-t border-gray-400">
+          <div className="flex items-center gap-4">
+            <div className="flex flex-wrap gap-1">
+              {colors.map((c) => (
+                <Button
+                  key={c}
+                  variant="ghost"
+                  className={`w-6 h-6 p-0 min-w-0 border-2 transition-all ${
+                    color === c ? "border-black shadow-lg scale-110" : "border-gray-500 hover:border-gray-700"
+                  }`}
+                  style={{ backgroundColor: c }}
+                  onClick={() => setColor(c)}
+                  title={`Color: ${c}`}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-3 ml-4">
+              <div className="flex flex-col items-center">
+                <div className="w-10 h-10 border-2 border-black shadow-inner" style={{ backgroundColor: color }}></div>
+                <span className="text-xs mt-1 font-mono">{color}</span>
+              </div>
+            </div>
           </div>
         </div>
 
         {/* Status Bar */}
-        <div className="bg-gray-300 px-2 py-1 text-xs border-t border-gray-400">
-          For Help, click Help Topics on the Help Menu. | Tool: {tools.find((t) => t.id === tool)?.name} | Size:{" "}
-          {brushSize}px
+        <div className="bg-gray-300 px-2 py-1 text-xs border-t border-gray-400 flex justify-between items-center">
+          <span>For Help, click Help Topics on the Help Menu.</span>
+          <div className="flex gap-4">
+            <span>
+              Tool: <strong>{tools.find((t) => t.id === tool)?.name}</strong>
+            </span>
+            <span>
+              Size: <strong>{brushSize}px</strong>
+            </span>
+            <span>
+              History:{" "}
+              <strong>
+                {historyStep + 1}/{history.length}
+              </strong>
+            </span>
+          </div>
         </div>
       </div>
     </div>
