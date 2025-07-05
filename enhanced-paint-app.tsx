@@ -44,15 +44,77 @@ const colors = [
   "#FF8040",
 ]
 
+// Tool icon components
+const PencilIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <path d="M12 2l2 2-8 8-4 1 1-4 8-8z" />
+    <path d="M10 4l2 2" />
+  </svg>
+)
+
+const BrushIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <path d="M3 12c0-1 1-2 2-2s2 1 2 2-1 2-2 2-2-1-2-2z" />
+    <path d="M7 10l6-6 2 2-6 6" />
+  </svg>
+)
+
+const EraserIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <rect x="2" y="6" width="8" height="6" rx="1" />
+    <path d="M6 2l4 4-2 2-4-4z" />
+  </svg>
+)
+
+const FillIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <path d="M8 2v4l-2-2z" />
+    <path d="M8 6v8" />
+    <circle cx="8" cy="14" r="1" fill="currentColor" />
+    <path d="M2 8h12" />
+  </svg>
+)
+
+const LineIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <line x1="2" y1="14" x2="14" y2="2" />
+  </svg>
+)
+
+const RectangleIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <rect x="3" y="4" width="10" height="8" />
+  </svg>
+)
+
+const CircleIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <circle cx="8" cy="8" r="5" />
+  </svg>
+)
+
+const TextIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <path d="M4 2h8M8 2v12M6 14h4" />
+  </svg>
+)
+
+const SelectIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
+    <rect x="2" y="2" width="12" height="12" strokeDasharray="2,2" />
+  </svg>
+)
+
 const tools = [
-  { id: "pencil", name: "Pencil", icon: "✏️" },
-  { id: "brush", name: "Brush", icon: "🖌️" },
-  { id: "fill", name: "Fill", icon: "🪣" },
-  { id: "select", name: "Select", icon: "📋" },
-  { id: "line", name: "Line", icon: "📏" },
-  { id: "rectangle", name: "Rectangle", icon: "⬜" },
-  { id: "circle", name: "Circle", icon: "⭕" },
-  { id: "text", name: "Text", icon: "A" },
+  { id: "select", name: "Select", icon: SelectIcon },
+  { id: "pencil", name: "Pencil", icon: PencilIcon },
+  { id: "brush", name: "Brush", icon: BrushIcon },
+  { id: "eraser", name: "Eraser", icon: EraserIcon },
+  { id: "fill", name: "Fill", icon: FillIcon },
+  { id: "line", name: "Line", icon: LineIcon },
+  { id: "rectangle", name: "Rectangle", icon: RectangleIcon },
+  { id: "circle", name: "Circle", icon: CircleIcon },
+  { id: "text", name: "Text", icon: TextIcon },
 ]
 
 // Flood fill algorithm
@@ -148,6 +210,7 @@ function hexToRgb(hex: string): { r: number; g: number; b: number; a: number } {
 
 export default function Component() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [isDrawing, setIsDrawing] = useState(false)
   const [color, setColor] = useState("#000000")
@@ -157,6 +220,7 @@ export default function Component() {
   const [fileName, setFileName] = useState("untitled")
   const [isMinimized, setIsMinimized] = useState(false)
   const [startPos, setStartPos] = useState({ x: 0, y: 0 })
+  const [currentPos, setCurrentPos] = useState({ x: 0, y: 0 })
   const [brushSize, setBrushSize] = useState(2)
 
   // Undo/Redo state
@@ -212,7 +276,10 @@ export default function Component() {
   // Initialize canvas and save initial state
   useEffect(() => {
     const canvas = canvasRef.current
+    const previewCanvas = previewCanvasRef.current
     const context = canvas?.getContext("2d")
+    const previewContext = previewCanvas?.getContext("2d")
+
     if (context && canvas) {
       context.fillStyle = "#FFFFFF"
       context.fillRect(0, 0, canvas.width, canvas.height)
@@ -221,6 +288,11 @@ export default function Component() {
       const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
       setHistory([imageData])
       setHistoryStep(0)
+    }
+
+    if (previewContext && previewCanvas) {
+      previewCanvas.width = canvas?.width || 2000
+      previewCanvas.height = canvas?.height || 2000
     }
   }, [])
 
@@ -234,6 +306,46 @@ export default function Component() {
     }
   }, [])
 
+  // Draw preview shape
+  const drawPreview = useCallback(
+    (startPos: { x: number; y: number }, currentPos: { x: number; y: number }) => {
+      const previewCanvas = previewCanvasRef.current
+      const previewContext = previewCanvas?.getContext("2d")
+      if (!previewContext || !previewCanvas) return
+
+      // Clear preview canvas
+      previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height)
+
+      previewContext.strokeStyle = color
+      previewContext.lineWidth = brushSize
+      previewContext.lineCap = "round"
+      previewContext.setLineDash([5, 5]) // Dashed line for preview
+
+      switch (tool) {
+        case "line":
+          previewContext.beginPath()
+          previewContext.moveTo(startPos.x, startPos.y)
+          previewContext.lineTo(currentPos.x, currentPos.y)
+          previewContext.stroke()
+          break
+        case "rectangle":
+          const width = currentPos.x - startPos.x
+          const height = currentPos.y - startPos.y
+          previewContext.strokeRect(startPos.x, startPos.y, width, height)
+          break
+        case "circle":
+          const radius = Math.sqrt(Math.pow(currentPos.x - startPos.x, 2) + Math.pow(currentPos.y - startPos.y, 2))
+          previewContext.beginPath()
+          previewContext.arc(startPos.x, startPos.y, radius, 0, 2 * Math.PI)
+          previewContext.stroke()
+          break
+      }
+
+      previewContext.setLineDash([]) // Reset line dash
+    },
+    [tool, color, brushSize],
+  )
+
   const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (dragging) return // Prevent drawing while dragging window
 
@@ -243,9 +355,10 @@ export default function Component() {
 
     const pos = getMousePos(e)
     setStartPos(pos)
+    setCurrentPos(pos)
     setIsDrawing(true)
 
-    if (tool === "brush" || tool === "pencil") {
+    if (tool === "brush" || tool === "pencil" || tool === "eraser") {
       context.beginPath()
       context.moveTo(pos.x, pos.y)
     } else if (tool === "fill") {
@@ -260,12 +373,13 @@ export default function Component() {
   }
 
   const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || dragging || tool === "fill") return
+    if (!isDrawing || dragging) return
     const canvas = canvasRef.current
     const context = canvas?.getContext("2d")
     if (!context) return
 
     const pos = getMousePos(e)
+    setCurrentPos(pos)
 
     switch (tool) {
       case "brush":
@@ -277,16 +391,37 @@ export default function Component() {
         context.lineJoin = "round"
         context.stroke()
         break
+      case "eraser":
+        context.lineTo(pos.x, pos.y)
+        context.strokeStyle = "#FFFFFF"
+        context.lineWidth = 20
+        context.lineCap = "round"
+        context.lineJoin = "round"
+        context.stroke()
+        break
+      case "line":
+      case "rectangle":
+      case "circle":
+        // Draw preview for shape tools
+        drawPreview(startPos, pos)
+        break
     }
   }
 
   const stopDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!isDrawing || dragging || tool === "fill") return
     const canvas = canvasRef.current
+    const previewCanvas = previewCanvasRef.current
     const context = canvas?.getContext("2d")
+    const previewContext = previewCanvas?.getContext("2d")
     if (!context) return
 
     const pos = getMousePos(e)
+
+    // Clear preview
+    if (previewContext && previewCanvas) {
+      previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height)
+    }
 
     switch (tool) {
       case "line":
@@ -448,7 +583,6 @@ export default function Component() {
         className="absolute bg-gray-200 border-2 border-white shadow-xl"
         style={{
           width: "900px",
-          height: "600px",
           left: "50%",
           top: "50%",
           transform: "translate(-50%, -50%)",
@@ -487,26 +621,98 @@ export default function Component() {
           </div>
         </div>
 
-        {/* Top Toolbar */}
-        <div className="bg-gray-300 px-3 py-2 border-b border-gray-400">
-          <div className="flex items-center gap-4">
-            {/* File Section */}
-            <div className="flex items-center gap-2">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" className="h-auto px-2 py-1 text-sm hover:bg-gray-400">
-                    File:
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent>
-                  <DropdownMenuItem onClick={() => handleFileAction("new")}>New</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => handleFileAction("open")}>Open...</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => handleFileAction("save")}>Save</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => window.close()}>Exit</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+        {/* Menu Bar */}
+        <div className="bg-gray-300 px-2 py-1 text-sm flex gap-4 border-b border-gray-400">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                File
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem onClick={() => handleFileAction("new")}>New</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleFileAction("open")}>Open...</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleFileAction("save")}>Save</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => window.close()}>Exit</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                Edit
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem onClick={undo} disabled={historyStep <= 0}>
+                Undo
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={redo} disabled={historyStep >= history.length - 1}>
+                Redo
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem>Cut</DropdownMenuItem>
+              <DropdownMenuItem>Copy</DropdownMenuItem>
+              <DropdownMenuItem>Paste</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                View
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Zoom In</DropdownMenuItem>
+              <DropdownMenuItem>Zoom Out</DropdownMenuItem>
+              <DropdownMenuItem>Normal Size</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                Image
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Flip Horizontal</DropdownMenuItem>
+              <DropdownMenuItem>Flip Vertical</DropdownMenuItem>
+              <DropdownMenuItem>Rotate 90°</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                Options
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Edit Colors...</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="h-auto p-1 text-sm hover:bg-gray-400">
+                Help
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Help Topics</DropdownMenuItem>
+              <DropdownMenuItem>About Paint</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        {/* Toolbar */}
+        <div className="bg-gray-300 p-2 border-b border-gray-400">
+          <div className="flex items-center gap-4 mb-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium">File:</span>
               <Input
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
@@ -515,27 +721,25 @@ export default function Component() {
               />
             </div>
 
-            {/* Undo/Redo */}
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-2">
               <Button
                 onClick={undo}
                 disabled={historyStep <= 0}
-                className="h-8 w-8 p-0 bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
                 title="Undo (Ctrl+Z)"
               >
-                <Undo className="w-4 h-4" />
+                <Undo className="w-3 h-3" />
               </Button>
               <Button
                 onClick={redo}
                 disabled={historyStep >= history.length - 1}
-                className="h-8 w-8 p-0 bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
                 title="Redo (Ctrl+Y)"
               >
-                <Redo className="w-4 h-4" />
+                <Redo className="w-3 h-3" />
               </Button>
             </div>
 
-            {/* Brush Size */}
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium">Size:</span>
               <Input
@@ -546,85 +750,84 @@ export default function Component() {
                 min="1"
                 max="50"
               />
+              <span className="text-xs">px</span>
             </div>
+          </div>
+
+          {/* Tool Panel - Now horizontal */}
+          <div className="flex items-center gap-1 mb-2">
+            <span className="text-xs font-medium mr-2">Tools:</span>
+            {tools.map((t) => {
+              const IconComponent = t.icon
+              return (
+                <Button
+                  key={t.id}
+                  variant="ghost"
+                  className={`w-8 h-8 p-0 min-w-0 border transition-all ${
+                    tool === t.id
+                      ? "bg-gray-500 border-gray-600 shadow-inner text-white"
+                      : "bg-gray-200 border-gray-400 hover:bg-gray-400"
+                  }`}
+                  onClick={() => setTool(t.id)}
+                  title={t.name}
+                >
+                  <IconComponent />
+                </Button>
+              )
+            })}
           </div>
         </div>
 
-        <div className="flex h-full">
-          {/* Left Sidebar with Tools */}
-          <div className="w-20 bg-gray-300 border-r border-gray-400 flex flex-col">
-            {/* Tool Panel */}
-            <div className="p-2">
-              <div className="grid grid-cols-2 gap-1">
-                {tools.map((t) => (
-                  <Button
-                    key={t.id}
-                    variant="ghost"
-                    className={`w-8 h-8 p-0 min-w-0 text-sm border transition-all ${
-                      tool === t.id
-                        ? "bg-gray-500 border-gray-600 shadow-inner text-white"
-                        : "bg-gray-200 border-gray-400 hover:bg-gray-400"
-                    }`}
-                    onClick={() => setTool(t.id)}
-                    title={t.name}
-                  >
-                    {t.icon}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            {/* Color Palette */}
-            <div className="p-2 border-t border-gray-400">
-              <div className="grid grid-cols-2 gap-1 mb-2">
-                {colors.slice(0, 14).map((c) => (
-                  <Button
-                    key={c}
-                    variant="ghost"
-                    className={`w-8 h-4 p-0 min-w-0 border transition-all ${
-                      color === c ? "border-black shadow-lg scale-105" : "border-gray-500 hover:border-gray-700"
-                    }`}
-                    style={{ backgroundColor: c }}
-                    onClick={() => setColor(c)}
-                    title={`Color: ${c}`}
-                  />
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {colors.slice(14).map((c) => (
-                  <Button
-                    key={c}
-                    variant="ghost"
-                    className={`w-8 h-4 p-0 min-w-0 border transition-all ${
-                      color === c ? "border-black shadow-lg scale-105" : "border-gray-500 hover:border-gray-700"
-                    }`}
-                    style={{ backgroundColor: c }}
-                    onClick={() => setColor(c)}
-                    title={`Color: ${c}`}
-                  />
-                ))}
-              </div>
-
-              {/* Current Color Display */}
-              <div className="mt-2 flex justify-center">
-                <div className="w-12 h-8 border-2 border-black shadow-inner" style={{ backgroundColor: color }}></div>
-              </div>
-            </div>
-          </div>
-
+        <div className="flex">
           {/* Canvas Area */}
-          <div className="flex-1 bg-yellow-400 overflow-auto">
+          <div
+            className="flex-grow overflow-auto border-2 border-gray-500 bg-white relative"
+            style={{ width: "820px", height: "500px" }}
+          >
             <canvas
               ref={canvasRef}
-              width={800}
-              height={600}
+              width={2000}
+              height={2000}
               onMouseDown={startDrawing}
               onMouseMove={draw}
               onMouseUp={stopDrawing}
               onMouseLeave={stopDrawing}
-              className="cursor-crosshair block bg-white"
+              className="cursor-crosshair block absolute"
               style={{ imageRendering: "pixelated" }}
             />
+            <canvas
+              ref={previewCanvasRef}
+              width={2000}
+              height={2000}
+              className="cursor-crosshair block absolute pointer-events-none"
+              style={{ imageRendering: "pixelated" }}
+            />
+          </div>
+        </div>
+
+        {/* Color Palette */}
+        <div className="bg-gray-300 p-2 border-t border-gray-400">
+          <div className="flex items-center gap-4">
+            <div className="flex flex-wrap gap-1">
+              {colors.map((c) => (
+                <Button
+                  key={c}
+                  variant="ghost"
+                  className={`w-6 h-6 p-0 min-w-0 border-2 transition-all ${
+                    color === c ? "border-black shadow-lg scale-110" : "border-gray-500 hover:border-gray-700"
+                  }`}
+                  style={{ backgroundColor: c }}
+                  onClick={() => setColor(c)}
+                  title={`Color: ${c}`}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-3 ml-4">
+              <div className="flex flex-col items-center">
+                <div className="w-10 h-10 border-2 border-black shadow-inner" style={{ backgroundColor: color }}></div>
+                <span className="text-xs mt-1 font-mono">{color}</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -637,6 +840,12 @@ export default function Component() {
             </span>
             <span>
               Size: <strong>{brushSize}px</strong>
+            </span>
+            <span>
+              History:{" "}
+              <strong>
+                {historyStep + 1}/{history.length}
+              </strong>
             </span>
           </div>
         </div>
