@@ -18,8 +18,8 @@ Next.js 15, React 19, TypeScript, Tailwind CSS
 ## Getting started
 
 ```bash
-git clone https://github.com/kunal-shetty/MS-Paint-Clone.git
-cd MS-Paint-Clone
+git clone https://github.com/kunal-shetty/paint-clone.git
+cd paint-clone
 pnpm install
 pnpm dev
 ```
