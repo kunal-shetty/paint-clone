@@ -6,9 +6,10 @@ A responsive Microsoft Paint clone that runs in the browser and works with touch
 
 ## Features
 
-- Classic Paint look and menus
-- Draw with a mouse or touch
-- Flip the canvas and edit colours
+- Classic Paint look, with working menus
+- Draw with a mouse or touch: brush, pencil, shapes, fill and text
+- Select, move, cut, copy and paste parts of a picture
+- Flip, rotate and zoom, and pick custom colours
 - Undo and redo with Ctrl+Z and Ctrl+Y
 
 ## Built with

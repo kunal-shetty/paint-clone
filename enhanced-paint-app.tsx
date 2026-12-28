@@ -1,8 +1,15 @@
 "use client"
 
 import type React from "react"
-import { useRef, useState, useEffect, useCallback } from "react"
+import { useRef, useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
   DropdownMenu,
@@ -208,393 +215,394 @@ function hexToRgb(hex: string): { r: number; g: number; b: number; a: number } {
     : { r: 0, g: 0, b: 0, a: 255 }
 }
 
+type Point = { x: number; y: number }
+
+// A selected area. `floating` holds its pixels once they have been lifted off
+// the canvas (moved, flipped or pasted); they are drawn back on commit.
+type Selection = { x: number; y: number; w: number; h: number; floating: HTMLCanvasElement | null }
+
+type DrawMode = "stroke" | "shape" | "select" | "move" | "text"
+
+const ZOOM_LEVELS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
+const MAX_HISTORY_STATES = 50
+const MAX_HISTORY_BYTES = 200 * 1024 * 1024
+const TEXT_LINE_HEIGHT = 1.2
+const TEXT_FONT = "Arial, Helvetica, sans-serif"
+
+function createCanvas(width: number, height: number) {
+  const canvas = document.createElement("canvas")
+  canvas.width = width
+  canvas.height = height
+  return canvas
+}
+
+function transformImage(source: HTMLCanvasElement, kind: "flipH" | "flipV" | "rotate") {
+  const { width, height } = source
+  const result = kind === "rotate" ? createCanvas(height, width) : createCanvas(width, height)
+  const context = result.getContext("2d")!
+  if (kind === "flipH") context.setTransform(-1, 0, 0, 1, width, 0)
+  if (kind === "flipV") context.setTransform(1, 0, 0, -1, 0, height)
+  if (kind === "rotate") context.setTransform(0, 1, -1, 0, height, 0)
+  context.drawImage(source, 0, 0)
+  return result
+}
+
+function isTypingTarget(target: EventTarget | null) {
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+}
+
 export default function Component() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const previewCanvasRef = useRef<HTMLCanvasElement>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [isDrawing, setIsDrawing] = useState(false)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const colorInputRef = useRef<HTMLInputElement>(null)
+
   const [color, setColor] = useState("#000000")
   const [tool, setTool] = useState("brush")
-  const [position, setPosition] = useState({ x: 0, y: 0 })
-  const [dragging, setDragging] = useState(false)
-  const [fileName, setFileName] = useState("untitled")
-  const [isMinimized, setIsMinimized] = useState(false)
-  const [startPos, setStartPos] = useState({ x: 0, y: 0 })
-  const [currentPos, setCurrentPos] = useState({ x: 0, y: 0 })
   const [brushSize, setBrushSize] = useState(2)
+  const [textSize, setTextSize] = useState(24)
+  const [fileName, setFileName] = useState("untitled")
+  const [zoom, setZoom] = useState(1)
+  const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 })
 
-  // Undo/Redo state
-  const [history, setHistory] = useState<ImageData[]>([])
-  const [historyStep, setHistoryStep] = useState(-1)
+  // Window state
+  const [isMinimized, setIsMinimized] = useState(false)
+  const [isMaximized, setIsMaximized] = useState(false)
+  const [windowOffset, setWindowOffset] = useState<Point>({ x: 0, y: 0 })
+  const windowDragRef = useRef<Point | null>(null)
+  const [dialog, setDialog] = useState<"help" | "about" | "paste" | null>(null)
 
-  // Save canvas state to history
-  const saveState = useCallback(() => {
+  // The drawing in progress, the selection and the text box are read inside
+  // pointer handlers, so they live in refs with small state mirrors for the UI.
+  const gestureRef = useRef<{ mode: DrawMode; start: Point; last: Point; grab: Point } | null>(null)
+  const selectionRef = useRef<Selection | null>(null)
+  const [selectionState, setSelectionState] = useState<"none" | "selected" | "floating">("none")
+  const textRef = useRef<{ x: number; y: number; value: string } | null>(null)
+  const [textBox, setTextBox] = useState<{ x: number; y: number; value: string } | null>(null)
+
+  // Images copied inside the app, for when the system clipboard is unavailable
+  const clipboardRef = useRef<{ image: HTMLCanvasElement; onSystemClipboard: boolean } | null>(null)
+
+  // Undo/redo history
+  const historyRef = useRef<ImageData[]>([])
+  const stepRef = useRef(-1)
+  const [history, setHistory] = useState({ step: 0, length: 1 })
+
+  const canUndo = history.step > 0 || selectionState === "floating"
+  const canRedo = history.step < history.length - 1 && selectionState !== "floating"
+
+  const syncHistory = () => setHistory({ step: stepRef.current, length: historyRef.current.length })
+
+  const getContext = () => canvasRef.current?.getContext("2d", { willReadFrequently: true }) ?? null
+
+  // Setting a canvas's size clears it, so callers must repaint afterwards
+  const resizeCanvas = (width: number, height: number) => {
+    for (const canvas of [canvasRef.current, previewCanvasRef.current]) {
+      if (canvas) {
+        canvas.width = width
+        canvas.height = height
+      }
+    }
+    setCanvasSize({ width, height })
+  }
+
+  const saveState = () => {
     const canvas = canvasRef.current
-    const context = canvas?.getContext("2d")
-    if (!context || !canvas) return
+    const context = getContext()
+    if (!canvas || !context) return
 
-    const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
-    const newHistory = history.slice(0, historyStep + 1)
-    newHistory.push(imageData)
+    const states = historyRef.current.slice(0, stepRef.current + 1)
+    states.push(context.getImageData(0, 0, canvas.width, canvas.height))
 
-    // Limit history to 50 states to prevent memory issues
-    if (newHistory.length > 50) {
-      newHistory.shift()
-    } else {
-      setHistoryStep(historyStep + 1)
+    // Drop the oldest states so long sessions and big images don't run out of memory
+    let bytes = states.reduce((total, state) => total + state.data.length, 0)
+    while (states.length > MAX_HISTORY_STATES || (bytes > MAX_HISTORY_BYTES && states.length > 2)) {
+      bytes -= states.shift()!.data.length
     }
 
-    setHistory(newHistory)
-  }, [history, historyStep])
+    historyRef.current = states
+    stepRef.current = states.length - 1
+    syncHistory()
+  }
 
-  // Undo function
-  const undo = useCallback(() => {
-    if (historyStep > 0) {
-      const canvas = canvasRef.current
-      const context = canvas?.getContext("2d")
-      if (!context || !canvas) return
-
-      setHistoryStep(historyStep - 1)
-      const imageData = history[historyStep - 1]
-      context.putImageData(imageData, 0, 0)
-    }
-  }, [history, historyStep])
-
-  // Redo function
-  const redo = useCallback(() => {
-    if (historyStep < history.length - 1) {
-      const canvas = canvasRef.current
-      const context = canvas?.getContext("2d")
-      if (!context || !canvas) return
-
-      setHistoryStep(historyStep + 1)
-      const imageData = history[historyStep + 1]
-      context.putImageData(imageData, 0, 0)
-    }
-  }, [history, historyStep])
-
-  // Add responsive state and effects
-  const [windowSize, setWindowSize] = useState({ width: 900, height: 600 })
-
-  // Responsive sizing effect
-  useEffect(() => {
-    const updateSize = () => {
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-
-      // Calculate responsive dimensions with padding
-      const maxWidth = Math.min(vw - 20, 1200) // Reduced padding for mobile
-      const maxHeight = Math.min(vh - 20, 800) // Reduced padding for mobile
-
-      // Minimum sizes - smaller for mobile
-      const minWidth = Math.max(maxWidth, vw < 768 ? 320 : 600)
-      const minHeight = Math.max(maxHeight, vh < 768 ? 400 : 400)
-
-      setWindowSize({
-        width: minWidth,
-        height: minHeight,
-      })
-    }
-
-    updateSize()
-    window.addEventListener("resize", updateSize)
-    return () => window.removeEventListener("resize", updateSize)
-  }, [])
-
-  // Calculate canvas size based on window size
-  const canvasWidth = Math.max(windowSize.width - 40, 280)
-  const canvasHeight = Math.max(windowSize.height - 280, 200)
-
-  // Initialize canvas and save initial state
-  useEffect(() => {
+  const restoreState = (step: number) => {
     const canvas = canvasRef.current
-    const previewCanvas = previewCanvasRef.current
-    const context = canvas?.getContext("2d")
-    const previewContext = previewCanvas?.getContext("2d")
+    const context = getContext()
+    const state = historyRef.current[step]
+    if (!canvas || !context || !state) return
 
-    if (context && canvas) {
-      // Update canvas size
-      canvas.width = canvasWidth
-      canvas.height = canvasHeight
+    if (canvas.width !== state.width || canvas.height !== state.height) {
+      resizeCanvas(state.width, state.height)
+    }
+    context.putImageData(state, 0, 0)
+    stepRef.current = step
+    syncHistory()
+  }
 
+  // Start a blank picture that fills the visible area
+  const startBlankPicture = () => {
+    const viewport = viewportRef.current
+    if (!viewport || viewport.clientWidth === 0) return
+
+    resizeCanvas(Math.max(viewport.clientWidth - 8, 100), Math.max(viewport.clientHeight - 8, 100))
+    const context = getContext()
+    if (!context) return
+    context.fillStyle = "#FFFFFF"
+    context.fillRect(0, 0, context.canvas.width, context.canvas.height)
+    historyRef.current = []
+    stepRef.current = -1
+    saveState()
+  }
+
+  // ---- Selection ----
+
+  const clearPreview = () => {
+    const preview = previewCanvasRef.current
+    preview?.getContext("2d")?.clearRect(0, 0, preview.width, preview.height)
+  }
+
+  const setSelection = (selection: Selection | null) => {
+    selectionRef.current = selection
+    setSelectionState(selection ? (selection.floating ? "floating" : "selected") : "none")
+    clearPreview()
+
+    const context = previewCanvasRef.current?.getContext("2d")
+    if (!selection || !context) return
+    if (selection.floating) context.drawImage(selection.floating, selection.x, selection.y)
+
+    // Black and white dashes stay visible on any colour
+    context.lineWidth = 1
+    for (const [stroke, offset] of [
+      ["#FFFFFF", 0],
+      ["#000000", 4],
+    ] as const) {
+      context.strokeStyle = stroke
+      context.setLineDash([4, 4])
+      context.lineDashOffset = offset
+      context.strokeRect(selection.x + 0.5, selection.y + 0.5, selection.w - 1, selection.h - 1)
+    }
+    context.setLineDash([])
+  }
+
+  const copySelectionImage = (selection: Selection) => {
+    const image = createCanvas(selection.w, selection.h)
+    const source = selection.floating
+    if (source) image.getContext("2d")!.drawImage(source, 0, 0)
+    else image.getContext("2d")!.drawImage(canvasRef.current!, -selection.x, -selection.y)
+    return image
+  }
+
+  const eraseArea = ({ x, y, w, h }: Selection) => {
+    const context = getContext()
+    if (!context) return
+    context.fillStyle = "#FFFFFF"
+    context.fillRect(x, y, w, h)
+  }
+
+  // Lift the selected pixels off the canvas so they can be moved or changed
+  const liftSelection = (selection: Selection): Selection => {
+    if (selection.floating) return selection
+    const floating = copySelectionImage(selection)
+    eraseArea(selection)
+    return { ...selection, floating }
+  }
+
+  const commitSelection = () => {
+    const selection = selectionRef.current
+    if (!selection) return
+    if (selection.floating) {
+      getContext()?.drawImage(selection.floating, selection.x, selection.y)
+      saveState()
+    }
+    setSelection(null)
+  }
+
+  const deleteSelection = () => {
+    const selection = selectionRef.current
+    if (!selection) return
+    if (!selection.floating) eraseArea(selection)
+    saveState()
+    setSelection(null)
+  }
+
+  const copy = () => {
+    const selection = selectionRef.current
+    if (!selection) return
+    const image = copySelectionImage(selection)
+    const entry = { image, onSystemClipboard: false }
+    clipboardRef.current = entry
+
+    // Also offer it to other apps where the browser allows it
+    try {
+      const blob = new Promise<Blob>((resolve, reject) =>
+        image.toBlob((result) => (result ? resolve(result) : reject(new Error("Could not create image")))),
+      )
+      navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]).then(
+        () => {
+          entry.onSystemClipboard = true
+        },
+        () => {},
+      )
+    } catch {
+      // Not supported here: Paste still works inside the app
+    }
+  }
+
+  const cut = () => {
+    copy()
+    deleteSelection()
+  }
+
+  const pasteImage = (image: HTMLCanvasElement) => {
+    commitText()
+    commitSelection()
+    const canvas = canvasRef.current
+    const viewport = viewportRef.current
+    const context = getContext()
+    if (!canvas || !viewport || !context) return
+
+    // Make room if the pasted image is bigger than the picture
+    if (image.width > canvas.width || image.height > canvas.height) {
+      const current = context.getImageData(0, 0, canvas.width, canvas.height)
+      resizeCanvas(Math.max(image.width, canvas.width), Math.max(image.height, canvas.height))
       context.fillStyle = "#FFFFFF"
       context.fillRect(0, 0, canvas.width, canvas.height)
-
-      // Save initial state
-      const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
-      setHistory([imageData])
-      setHistoryStep(0)
+      context.putImageData(current, 0, 0)
     }
 
-    if (previewContext && previewCanvas) {
-      previewCanvas.width = canvasWidth
-      previewCanvas.height = canvasHeight
-    }
-  }, [canvasWidth, canvasHeight])
-
-  // Unified function to get coordinates from mouse or touch events
-  const getEventPos = useCallback((e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current
-    if (!canvas) return { x: 0, y: 0 }
-
-    const rect = canvas.getBoundingClientRect()
-    let clientX: number, clientY: number
-
-    if ("touches" in e) {
-      // Touch event
-      if (e.touches.length > 0) {
-        clientX = e.touches[0].clientX
-        clientY = e.touches[0].clientY
-      } else if (e.changedTouches.length > 0) {
-        clientX = e.changedTouches[0].clientX
-        clientY = e.changedTouches[0].clientY
-      } else {
-        return { x: 0, y: 0 }
-      }
-    } else {
-      // Mouse event
-      clientX = e.clientX
-      clientY = e.clientY
-    }
-
-    return {
-      x: clientX - rect.left,
-      y: clientY - rect.top,
-    }
-  }, [])
-
-  // Draw preview shape
-  const drawPreview = useCallback(
-    (startPos: { x: number; y: number }, currentPos: { x: number; y: number }) => {
-      const previewCanvas = previewCanvasRef.current
-      const previewContext = previewCanvas?.getContext("2d")
-      if (!previewContext || !previewCanvas) return
-
-      // Clear preview canvas
-      previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height)
-
-      previewContext.strokeStyle = color
-      previewContext.lineWidth = brushSize
-      previewContext.lineCap = "round"
-      previewContext.setLineDash([5, 5]) // Dashed line for preview
-
-      switch (tool) {
-        case "line":
-          previewContext.beginPath()
-          previewContext.moveTo(startPos.x, startPos.y)
-          previewContext.lineTo(currentPos.x, currentPos.y)
-          previewContext.stroke()
-          break
-        case "rectangle":
-          const width = currentPos.x - startPos.x
-          const height = currentPos.y - startPos.y
-          previewContext.strokeRect(startPos.x, startPos.y, width, height)
-          break
-        case "circle":
-          const radius = Math.sqrt(Math.pow(currentPos.x - startPos.x, 2) + Math.pow(currentPos.y - startPos.y, 2))
-          previewContext.beginPath()
-          previewContext.arc(startPos.x, startPos.y, radius, 0, 2 * Math.PI)
-          previewContext.stroke()
-          break
-      }
-
-      previewContext.setLineDash([]) // Reset line dash
-    },
-    [tool, color, brushSize],
-  )
-
-  // Unified start drawing function for mouse and touch
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    if (dragging) return // Prevent drawing while dragging window
-
-    // Prevent default touch behaviors
-    if ("touches" in e) {
-      e.preventDefault()
-    }
-
-    const canvas = canvasRef.current
-    const context = canvas?.getContext("2d")
-    if (!context) return
-
-    const pos = getEventPos(e)
-    setStartPos(pos)
-    setCurrentPos(pos)
-    setIsDrawing(true)
-
-    if (tool === "brush" || tool === "pencil" || tool === "eraser") {
-      context.beginPath()
-      context.moveTo(pos.x, pos.y)
-    } else if (tool === "fill") {
-      // Perform flood fill
-      const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
-      const newColor = hexToRgb(color)
-      const filledImageData = floodFill(imageData, pos.x, pos.y, newColor)
-      context.putImageData(filledImageData, 0, 0)
-      setIsDrawing(false)
-      setTimeout(() => saveState(), 10)
-    }
+    // Place it at the top left of the part of the picture being viewed
+    const x = Math.min(Math.round(viewport.scrollLeft / zoom), canvas.width - image.width)
+    const y = Math.min(Math.round(viewport.scrollTop / zoom), canvas.height - image.height)
+    setTool("select")
+    setSelection({ x, y, w: image.width, h: image.height, floating: image })
   }
 
-  // Unified draw function for mouse and touch
-  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || dragging) return
+  const pasteBlob = async (blob: Blob) => {
+    const bitmap = await createImageBitmap(blob)
+    const image = createCanvas(bitmap.width, bitmap.height)
+    image.getContext("2d")!.drawImage(bitmap, 0, 0)
+    pasteImage(image)
+  }
 
-    // Prevent default touch behaviors
-    if ("touches" in e) {
-      e.preventDefault()
+  // `blob` is an image from the system clipboard, if there is one
+  const paste = async (blob: Blob | null) => {
+    const own = clipboardRef.current
+    if (own && (!own.onSystemClipboard || !blob)) pasteImage(own.image)
+    else if (blob) await pasteBlob(blob).catch(() => setDialog("paste"))
+    else setDialog("paste")
+  }
+
+  const pasteFromMenu = async () => {
+    let blob: Blob | null = null
+    if (!clipboardRef.current || clipboardRef.current.onSystemClipboard) {
+      try {
+        for (const item of await navigator.clipboard.read()) {
+          const type = item.types.find((t) => t.startsWith("image/"))
+          if (type) blob = await item.getType(type)
+        }
+      } catch {
+        // Blocked or unsupported: fall back to what was copied inside the app
+      }
+    }
+    await paste(blob)
+  }
+
+  const selectAll = () => {
+    commitText()
+    commitSelection()
+    const canvas = canvasRef.current
+    if (!canvas) return
+    setTool("select")
+    setSelection({ x: 0, y: 0, w: canvas.width, h: canvas.height, floating: null })
+  }
+
+  // ---- Text ----
+
+  const commitText = () => {
+    const text = textRef.current
+    if (!text) return
+    textRef.current = null
+    setTextBox(null)
+
+    const context = getContext()
+    if (!context || !text.value.trim()) return
+    context.fillStyle = color
+    context.font = `${textSize}px ${TEXT_FONT}`
+    context.textBaseline = "middle"
+    text.value.split("\n").forEach((line, index) => {
+      context.fillText(line, text.x, text.y + (index + 0.5) * textSize * TEXT_LINE_HEIGHT)
+    })
+    saveState()
+  }
+
+  const updateText = (text: { x: number; y: number; value: string } | null) => {
+    textRef.current = text
+    setTextBox(text)
+  }
+
+  const textBoxWidth = () => {
+    const context = getContext()
+    if (!context || !textBox) return 0
+    context.font = `${textSize}px ${TEXT_FONT}`
+    return Math.max(...textBox.value.split("\n").map((line) => context.measureText(line).width)) + textSize
+  }
+
+  // ---- Commands ----
+
+  const undo = () => {
+    updateText(null)
+    const selection = selectionRef.current
+    setSelection(null)
+    // Undoing with a moved or pasted selection puts things back as they were
+    if (selection?.floating) restoreState(stepRef.current)
+    else if (stepRef.current > 0) restoreState(stepRef.current - 1)
+  }
+
+  const redo = () => {
+    if (selectionRef.current?.floating) return
+    setSelection(null)
+    if (stepRef.current < historyRef.current.length - 1) restoreState(stepRef.current + 1)
+  }
+
+  const selectTool = (id: string) => {
+    commitText()
+    commitSelection()
+    setTool(id)
+  }
+
+  const transform = (kind: "flipH" | "flipV" | "rotate") => {
+    commitText()
+    const selection = selectionRef.current
+    if (selection) {
+      const lifted = liftSelection(selection)
+      const floating = transformImage(lifted.floating!, kind)
+      setSelection({ ...lifted, w: floating.width, h: floating.height, floating })
+      return
     }
 
     const canvas = canvasRef.current
-    const context = canvas?.getContext("2d")
-    if (!context) return
-
-    const pos = getEventPos(e)
-    setCurrentPos(pos)
-
-    switch (tool) {
-      case "brush":
-      case "pencil":
-        context.lineTo(pos.x, pos.y)
-        context.strokeStyle = color
-        context.lineWidth = tool === "pencil" ? 1 : brushSize
-        context.lineCap = "round"
-        context.lineJoin = "round"
-        context.stroke()
-        break
-      case "eraser":
-        context.lineTo(pos.x, pos.y)
-        context.strokeStyle = "#FFFFFF"
-        context.lineWidth = 20
-        context.lineCap = "round"
-        context.lineJoin = "round"
-        context.stroke()
-        break
-      case "line":
-      case "rectangle":
-      case "circle":
-        // Draw preview for shape tools
-        drawPreview(startPos, pos)
-        break
-    }
+    if (!canvas) return
+    const result = transformImage(canvas, kind)
+    resizeCanvas(result.width, result.height)
+    getContext()?.drawImage(result, 0, 0)
+    saveState()
   }
 
-  // Unified stop drawing function for mouse and touch
-  const stopDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || dragging || tool === "fill") return
-
-    // Prevent default touch behaviors
-    if ("touches" in e) {
-      e.preventDefault()
-    }
-
-    const canvas = canvasRef.current
-    const previewCanvas = previewCanvasRef.current
-    const context = canvas?.getContext("2d")
-    const previewContext = previewCanvas?.getContext("2d")
-    if (!context) return
-
-    const pos = getEventPos(e)
-
-    // Clear preview
-    if (previewContext && previewCanvas) {
-      previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height)
-    }
-
-    switch (tool) {
-      case "line":
-        context.beginPath()
-        context.moveTo(startPos.x, startPos.y)
-        context.lineTo(pos.x, pos.y)
-        context.strokeStyle = color
-        context.lineWidth = brushSize
-        context.lineCap = "round"
-        context.stroke()
-        break
-      case "rectangle":
-        const width = pos.x - startPos.x
-        const height = pos.y - startPos.y
-        context.strokeStyle = color
-        context.lineWidth = brushSize
-        context.strokeRect(startPos.x, startPos.y, width, height)
-        break
-      case "circle":
-        const radius = Math.sqrt(Math.pow(pos.x - startPos.x, 2) + Math.pow(pos.y - startPos.y, 2))
-        context.beginPath()
-        context.arc(startPos.x, startPos.y, radius, 0, 2 * Math.PI)
-        context.strokeStyle = color
-        context.lineWidth = brushSize
-        context.stroke()
-        break
-    }
-
-    setIsDrawing(false)
-    // Save state after drawing is complete
-    setTimeout(() => saveState(), 10)
-  }
-
-  const startDragging = (e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setDragging(true)
-    const rect = containerRef.current?.getBoundingClientRect()
-    if (rect) {
-      let clientX: number, clientY: number
-
-      if ("touches" in e) {
-        clientX = e.touches[0].clientX
-        clientY = e.touches[0].clientY
-      } else {
-        clientX = e.clientX
-        clientY = e.clientY
-      }
-
-      setPosition({
-        x: clientX - rect.left,
-        y: clientY - rect.top,
-      })
-    }
-  }
-
-  const onDrag = (e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
-    if (dragging && containerRef.current) {
-      e.preventDefault()
-
-      let clientX: number, clientY: number
-
-      if ("touches" in e) {
-        clientX = e.touches[0].clientX
-        clientY = e.touches[0].clientY
-      } else {
-        clientX = e.clientX
-        clientY = e.clientY
-      }
-
-      const left = clientX - position.x
-      const top = clientY - position.y
-      containerRef.current.style.left = `${left}px`
-      containerRef.current.style.top = `${top}px`
-      containerRef.current.style.transform = "none"
-    }
-  }
-
-  const stopDragging = () => {
-    setDragging(false)
+  const changeZoom = (direction: 1 | -1) => {
+    const index = ZOOM_LEVELS.indexOf(zoom) + direction
+    setZoom(ZOOM_LEVELS[Math.min(Math.max(index, 0), ZOOM_LEVELS.length - 1)])
   }
 
   const handleFileAction = (action: string) => {
+    commitText()
+    commitSelection()
     const canvas = canvasRef.current
     if (!canvas) return
 
     switch (action) {
       case "new":
-        const context = canvas.getContext("2d")
-        if (context) {
-          context.fillStyle = "#FFFFFF"
-          context.fillRect(0, 0, canvas.width, canvas.height)
-          // Reset history
-          const imageData = context.getImageData(0, 0, canvas.width, canvas.height)
-          setHistory([imageData])
-          setHistoryStep(0)
-        }
+        setZoom(1)
+        startBlankPicture()
         setFileName("untitled")
         break
       case "save":
@@ -619,8 +627,7 @@ export default function Component() {
                   ctx.fillStyle = "#FFFFFF"
                   ctx.fillRect(0, 0, canvas.width, canvas.height)
                   ctx.drawImage(img, 0, 0)
-                  // Save state after loading image
-                  setTimeout(() => saveState(), 10)
+                  saveState()
                 }
               }
               img.src = event.target?.result as string
@@ -634,34 +641,263 @@ export default function Component() {
     }
   }
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        switch (e.key.toLowerCase()) {
-          case "z":
-            e.preventDefault()
-            if (e.shiftKey) {
-              redo()
-            } else {
-              undo()
-            }
-            break
-          case "y":
-            e.preventDefault()
-            redo()
-            break
-        }
-      }
+  // ---- Drawing ----
+
+  const getEventPos = (e: React.PointerEvent): Point => {
+    const canvas = canvasRef.current!
+    const rect = canvas.getBoundingClientRect()
+    return {
+      x: ((e.clientX - rect.left) * canvas.width) / rect.width,
+      y: ((e.clientY - rect.top) * canvas.height) / rect.height,
+    }
+  }
+
+  const drawStroke = (from: Point, to: Point) => {
+    const context = getContext()
+    if (!context) return
+    context.beginPath()
+    context.moveTo(from.x, from.y)
+    context.lineTo(to.x, to.y)
+    context.strokeStyle = tool === "eraser" ? "#FFFFFF" : color
+    context.lineWidth = tool === "eraser" ? 20 : tool === "pencil" ? 1 : brushSize
+    context.lineCap = "round"
+    context.lineJoin = "round"
+    context.stroke()
+
+    // Canvas draws nothing for a line of no length, so a click needs its own dot
+    if (from.x === to.x && from.y === to.y) {
+      context.beginPath()
+      context.arc(from.x, from.y, context.lineWidth / 2, 0, 2 * Math.PI)
+      context.fillStyle = context.strokeStyle
+      context.fill()
+    }
+  }
+
+  const drawShape = (context: CanvasRenderingContext2D, from: Point, to: Point) => {
+    context.strokeStyle = color
+    context.lineWidth = brushSize
+    context.lineCap = "round"
+    context.beginPath()
+    if (tool === "line") {
+      context.moveTo(from.x, from.y)
+      context.lineTo(to.x, to.y)
+    } else if (tool === "rectangle") {
+      context.rect(from.x, from.y, to.x - from.x, to.y - from.y)
+    } else if (tool === "circle") {
+      context.arc(from.x, from.y, Math.hypot(to.x - from.x, to.y - from.y), 0, 2 * Math.PI)
+    }
+    context.stroke()
+  }
+
+  // The area between two corners, kept inside the picture
+  const areaBetween = (a: Point, b: Point): Selection => {
+    const { width, height } = canvasRef.current!
+    const clamp = (value: number, max: number) => Math.min(Math.max(Math.round(value), 0), max)
+    const x = clamp(Math.min(a.x, b.x), width)
+    const y = clamp(Math.min(a.y, b.y), height)
+    return {
+      x,
+      y,
+      w: clamp(Math.max(a.x, b.x), width) - x,
+      h: clamp(Math.max(a.y, b.y), height) - y,
+      floating: null,
+    }
+  }
+
+  const startDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!e.isPrimary || e.button !== 0) return
+    const context = getContext()
+    if (!context) return
+
+    // Clicking away from an open text box finishes it
+    if (textRef.current) {
+      commitText()
+      return
+    }
+    if (isTypingTarget(document.activeElement)) (document.activeElement as HTMLElement).blur()
+
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const pos = getEventPos(e)
+    const begin = (mode: DrawMode, grab: Point = { x: 0, y: 0 }) => {
+      gestureRef.current = { mode, start: pos, last: pos, grab }
     }
 
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [undo, redo])
+    switch (tool) {
+      case "brush":
+      case "pencil":
+      case "eraser":
+        begin("stroke")
+        drawStroke(pos, pos)
+        break
+      case "line":
+      case "rectangle":
+      case "circle":
+        begin("shape")
+        break
+      case "text":
+        begin("text")
+        break
+      case "select": {
+        const s = selectionRef.current
+        if (s && pos.x >= s.x && pos.x < s.x + s.w && pos.y >= s.y && pos.y < s.y + s.h) {
+          begin("move", { x: pos.x - s.x, y: pos.y - s.y })
+        } else {
+          commitSelection()
+          begin("select")
+        }
+        break
+      }
+      case "fill": {
+        const imageData = context.getImageData(0, 0, context.canvas.width, context.canvas.height)
+        context.putImageData(floodFill(imageData, pos.x, pos.y, hexToRgb(color)), 0, 0)
+        saveState()
+        break
+      }
+    }
+  }
 
-  if (isMinimized) {
-    return (
-      <div className="h-screen bg-teal-600 overflow-hidden">
+  const draw = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const gesture = gestureRef.current
+    if (!gesture || !e.isPrimary) return
+    const pos = getEventPos(e)
+
+    if (gesture.mode === "stroke") {
+      drawStroke(gesture.last, pos)
+    } else if (gesture.mode === "shape") {
+      const context = previewCanvasRef.current?.getContext("2d")
+      clearPreview()
+      if (context) {
+        context.setLineDash([5, 5]) // Dashed line for preview
+        drawShape(context, gesture.start, pos)
+        context.setLineDash([])
+      }
+    } else if (gesture.mode === "select") {
+      const area = areaBetween(gesture.start, pos)
+      setSelection(area.w > 1 && area.h > 1 ? area : null)
+    } else if (gesture.mode === "move" && selectionRef.current) {
+      const lifted = liftSelection(selectionRef.current)
+      setSelection({
+        ...lifted,
+        x: Math.round(pos.x - gesture.grab.x),
+        y: Math.round(pos.y - gesture.grab.y),
+      })
+    }
+    gesture.last = pos
+  }
+
+  const stopDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const gesture = gestureRef.current
+    if (!gesture || !e.isPrimary) return
+    gestureRef.current = null
+    const cancelled = e.type === "pointercancel"
+
+    if (gesture.mode === "stroke") {
+      saveState()
+    } else if (gesture.mode === "shape") {
+      clearPreview()
+      const context = getContext()
+      if (context && !cancelled) {
+        drawShape(context, gesture.start, getEventPos(e))
+        saveState()
+      }
+    } else if (gesture.mode === "text" && !cancelled) {
+      updateText({ x: Math.round(gesture.start.x), y: Math.round(gesture.start.y), value: "" })
+    }
+  }
+
+  // ---- Window ----
+
+  const startDragging = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isMaximized || e.button !== 0 || (e.target as HTMLElement).closest("button")) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    windowDragRef.current = { x: e.clientX - windowOffset.x, y: e.clientY - windowOffset.y }
+  }
+
+  const onDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = windowDragRef.current
+    if (!drag) return
+    // Keep part of the title bar on screen so the window can be dragged back
+    const limitX = window.innerWidth - 80
+    setWindowOffset({
+      x: Math.min(Math.max(e.clientX - drag.x, -limitX), limitX),
+      y: Math.min(Math.max(e.clientY - drag.y, 0), window.innerHeight - 60),
+    })
+  }
+
+  const stopDragging = () => {
+    windowDragRef.current = null
+  }
+
+  // Size the first blank picture to the window. After that only a picture nobody
+  // has drawn on is resized; a real drawing keeps its size and can be scrolled.
+  const handleViewportResize = () => {
+    const untouched = historyRef.current.length <= 1
+    if (untouched && !textRef.current && !gestureRef.current && !selectionRef.current?.floating) {
+      setSelection(null)
+      startBlankPicture()
+    }
+  }
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (dialog || isMinimized || isTypingTarget(e.target)) return
+
+    if (e.ctrlKey || e.metaKey) {
+      const key = e.key.toLowerCase()
+      const hasSelection = selectionRef.current !== null
+      if (key === "z") e.shiftKey ? redo() : undo()
+      else if (key === "y") redo()
+      else if (key === "a") selectAll()
+      else if (key === "c" && hasSelection) copy()
+      else if (key === "x" && hasSelection) cut()
+      else return
+      e.preventDefault()
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      deleteSelection()
+    } else if (e.key === "Escape") {
+      commitSelection()
+    }
+  }
+
+  const handlePaste = (e: ClipboardEvent) => {
+    if (dialog || isMinimized || isTypingTarget(e.target)) return
+    e.preventDefault()
+    const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith("image/"))
+    void paste(file ?? null)
+  }
+
+  // The listeners are added once and always call the latest handlers
+  const handlersRef = useRef({ handleViewportResize, handleKeyDown, handlePaste })
+  useEffect(() => {
+    handlersRef.current = { handleViewportResize, handleKeyDown, handlePaste }
+  })
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => handlersRef.current.handleKeyDown(e)
+    const onPaste = (e: ClipboardEvent) => handlersRef.current.handlePaste(e)
+    const observer = new ResizeObserver(() => handlersRef.current.handleViewportResize())
+    if (viewportRef.current) observer.observe(viewportRef.current)
+    window.addEventListener("keydown", onKeyDown)
+    window.addEventListener("paste", onPaste)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("paste", onPaste)
+    }
+  }, [])
+
+  const canvasStyle = {
+    width: `${canvasSize.width * zoom}px`,
+    height: `${canvasSize.height * zoom}px`,
+    imageRendering: "pixelated",
+    touchAction: "none", // Prevent scrolling while drawing
+  } as const
+
+  const menuButton = "h-auto p-1 text-xs sm:text-sm hover:bg-gray-400"
+  const titleButton = "h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold"
+
+  return (
+    <div className={`h-dvh bg-teal-600 overflow-auto ${isMaximized ? "" : "p-2 sm:p-4"}`}>
+      {isMinimized && (
         <div className="absolute bottom-4 left-4">
           <Button
             onClick={() => setIsMinimized(false)}
@@ -670,59 +906,38 @@ export default function Component() {
             📄 {fileName} - Paint
           </Button>
         </div>
-      </div>
-    )
-  }
+      )}
 
-  return (
-    <div className="h-screen bg-teal-600 overflow-hidden p-2 sm:p-4">
+      {/* Minimising only hides the window, so the drawing stays intact */}
       <div
-        ref={containerRef}
-        className="bg-gray-200 border-2 border-white shadow-xl mx-auto"
-        style={{
-          width: `${windowSize.width}px`,
-          height: `${windowSize.height}px`,
-          maxWidth: "100%",
-          maxHeight: "100%",
-          userSelect: "none",
-          position: "relative",
-          top: "0",
-          left: "0",
-          transform: "none",
-          touchAction: "none", // Prevent default touch behaviors
-        }}
+        className={`bg-gray-200 border-2 border-white shadow-xl mx-auto flex-col h-full min-h-fit select-none ${
+          isMaximized ? "" : "max-w-[1200px] max-h-[800px]"
+        } ${isMinimized ? "hidden" : "flex"}`}
+        style={isMaximized ? undefined : { transform: `translate(${windowOffset.x}px, ${windowOffset.y}px)` }}
       >
         {/* Title Bar */}
         <div
           className="bg-gradient-to-r from-blue-900 to-blue-800 text-white px-2 py-1 flex justify-between items-center cursor-move select-none"
-          onMouseDown={startDragging}
-          onMouseMove={onDrag}
-          onMouseUp={stopDragging}
-          onMouseLeave={stopDragging}
-          onTouchStart={startDragging}
-          onTouchMove={onDrag}
-          onTouchEnd={stopDragging}
+          style={{ touchAction: "none" }}
+          onPointerDown={startDragging}
+          onPointerMove={onDrag}
+          onPointerUp={stopDragging}
+          onPointerCancel={stopDragging}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-medium truncate">{fileName} - Paint</span>
           </div>
           <div className="flex gap-1 flex-shrink-0">
-            <Button
-              variant="ghost"
-              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold"
-              onClick={() => setIsMinimized(true)}
-            >
+            <Button variant="ghost" className={titleButton} title="Minimize" onClick={() => setIsMinimized(true)}>
               −
             </Button>
-            <Button variant="ghost" className="h-6 w-6 p-0 min-w-0 text-white hover:bg-blue-700 text-xs font-bold">
-              □
-            </Button>
             <Button
               variant="ghost"
-              className="h-6 w-6 p-0 min-w-0 text-white hover:bg-red-600 text-xs font-bold"
-              onClick={() => window.close()}
+              className={titleButton}
+              title={isMaximized ? "Restore" : "Maximize"}
+              onClick={() => setIsMaximized(!isMaximized)}
             >
-              ×
+              {isMaximized ? "❐" : "□"}
             </Button>
           </div>
         </div>
@@ -731,7 +946,7 @@ export default function Component() {
         <div className="bg-gray-300 px-2 py-1 text-sm flex flex-wrap gap-2 sm:gap-4 border-b border-gray-400">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 File
               </Button>
             </DropdownMenuTrigger>
@@ -739,84 +954,94 @@ export default function Component() {
               <DropdownMenuItem onClick={() => handleFileAction("new")}>New</DropdownMenuItem>
               <DropdownMenuItem onClick={() => handleFileAction("open")}>Open...</DropdownMenuItem>
               <DropdownMenuItem onClick={() => handleFileAction("save")}>Save</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => window.close()}>Exit</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 Edit
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem onClick={undo} disabled={historyStep <= 0}>
+              <DropdownMenuItem onClick={undo} disabled={!canUndo}>
                 Undo
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={redo} disabled={historyStep >= history.length - 1}>
+              <DropdownMenuItem onClick={redo} disabled={!canRedo}>
                 Redo
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem>Cut</DropdownMenuItem>
-              <DropdownMenuItem>Copy</DropdownMenuItem>
-              <DropdownMenuItem>Paste</DropdownMenuItem>
+              <DropdownMenuItem onClick={cut} disabled={selectionState === "none"}>
+                Cut
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={copy} disabled={selectionState === "none"}>
+                Copy
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={pasteFromMenu}>Paste</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={selectAll}>Select All</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 View
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem>Zoom In</DropdownMenuItem>
-              <DropdownMenuItem>Zoom Out</DropdownMenuItem>
-              <DropdownMenuItem>Normal Size</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => changeZoom(1)} disabled={zoom === ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}>
+                Zoom In
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => changeZoom(-1)} disabled={zoom === ZOOM_LEVELS[0]}>
+                Zoom Out
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setZoom(1)} disabled={zoom === 1}>
+                Normal Size
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 Image
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem>Flip Horizontal</DropdownMenuItem>
-              <DropdownMenuItem>Flip Vertical</DropdownMenuItem>
-              <DropdownMenuItem>Rotate 90°</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => transform("flipH")}>Flip Horizontal</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => transform("flipV")}>Flip Vertical</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => transform("rotate")}>Rotate 90°</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 Options
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem>Edit Colors...</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => colorInputRef.current?.click()}>Edit Colors...</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-auto p-1 text-xs sm:text-sm hover:bg-gray-400">
+              <Button variant="ghost" className={menuButton}>
                 Help
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem>Help Topics</DropdownMenuItem>
-              <DropdownMenuItem>About Paint</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setDialog("help")}>Help Topics</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setDialog("about")}>About Paint</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
 
         {/* Toolbar */}
-        <div className="bg-gray-300 p-2 border-b border-gray-400">
-          <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-2">
+        <div className="bg-gray-300 p-2 border-b border-gray-400 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-4">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium hidden sm:inline">File:</span>
               <Input
@@ -830,38 +1055,55 @@ export default function Component() {
             <div className="flex items-center gap-1">
               <Button
                 onClick={undo}
-                disabled={historyStep <= 0}
-                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                disabled={!canUndo}
+                className="h-7 px-2 text-xs text-black bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
                 title="Undo (Ctrl+Z)"
               >
                 <Undo className="w-3 h-3" />
               </Button>
               <Button
                 onClick={redo}
-                disabled={historyStep >= history.length - 1}
-                className="h-7 px-2 text-xs bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
+                disabled={!canRedo}
+                className="h-7 px-2 text-xs text-black bg-gray-200 hover:bg-gray-400 disabled:opacity-50 disabled:cursor-not-allowed border border-gray-500"
                 title="Redo (Ctrl+Y)"
               >
                 <Redo className="w-3 h-3" />
               </Button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium hidden sm:inline">Size:</span>
-              <Input
-                type="number"
-                value={brushSize}
-                onChange={(e) => setBrushSize(Math.max(1, Number(e.target.value)))}
-                className="w-12 sm:w-16 h-7 text-xs border border-gray-500"
-                min="1"
-                max="50"
-              />
-              <span className="text-xs hidden sm:inline">px</span>
-            </div>
+            {tool === "text" ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium">Text:</span>
+                <Input
+                  type="number"
+                  aria-label="Text size"
+                  value={textSize}
+                  onChange={(e) => setTextSize(Math.min(Math.max(1, Number(e.target.value)), 200))}
+                  className="w-12 sm:w-16 h-7 text-xs border border-gray-500"
+                  min="1"
+                  max="200"
+                />
+                <span className="text-xs hidden sm:inline">px</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium hidden sm:inline">Size:</span>
+                <Input
+                  type="number"
+                  aria-label="Brush size"
+                  value={brushSize}
+                  onChange={(e) => setBrushSize(Math.max(1, Number(e.target.value)))}
+                  className="w-12 sm:w-16 h-7 text-xs border border-gray-500"
+                  min="1"
+                  max="50"
+                />
+                <span className="text-xs hidden sm:inline">px</span>
+              </div>
+            )}
           </div>
 
           {/* Tool Panel - Responsive horizontal layout */}
-          <div className="flex flex-wrap items-center gap-1 mb-2">
+          <div className="flex flex-wrap items-center gap-1">
             <span className="text-xs font-medium mr-2 hidden sm:inline">Tools:</span>
             {tools.map((t) => {
               const IconComponent = t.icon
@@ -874,7 +1116,7 @@ export default function Component() {
                       ? "bg-gray-500 border-gray-600 shadow-inner text-white"
                       : "bg-gray-200 border-gray-400 hover:bg-gray-400"
                   }`}
-                  onClick={() => setTool(t.id)}
+                  onClick={() => selectTool(t.id)}
                   title={t.name}
                 >
                   <IconComponent />
@@ -884,49 +1126,49 @@ export default function Component() {
           </div>
         </div>
 
-        <div className="flex flex-col" style={{ height: `${windowSize.height - 200}px` }}>
-          {/* Canvas Area */}
-          <div
-            className="flex-grow overflow-auto border-2 border-gray-500 bg-white relative"
-            style={{
-              minHeight: "150px",
-              maxHeight: `${canvasHeight}px`,
-              touchAction: "none", // Prevent scrolling on touch
-            }}
-          >
-            <canvas
-              ref={canvasRef}
-              width={canvasWidth}
-              height={canvasHeight}
-              onMouseDown={startDrawing}
-              onMouseMove={draw}
-              onMouseUp={stopDrawing}
-              onMouseLeave={stopDrawing}
-              onTouchStart={startDrawing}
-              onTouchMove={draw}
-              onTouchEnd={stopDrawing}
-              className="cursor-crosshair block absolute"
-              style={{
-                imageRendering: "pixelated",
-                touchAction: "none", // Prevent default touch behaviors
-              }}
-            />
-            <canvas
-              ref={previewCanvasRef}
-              width={canvasWidth}
-              height={canvasHeight}
-              className="cursor-crosshair block absolute pointer-events-none"
-              style={{
-                imageRendering: "pixelated",
-                touchAction: "none",
-              }}
-            />
+        {/* Canvas Area - takes whatever height the toolbars leave */}
+        <div className="relative flex-1 min-h-[180px] border-2 border-gray-500 bg-gray-400">
+          <div ref={viewportRef} className="absolute inset-0 overflow-auto">
+            <div className="relative" style={{ width: canvasStyle.width, height: canvasStyle.height }}>
+              <canvas
+                ref={canvasRef}
+                onPointerDown={startDrawing}
+                onPointerMove={draw}
+                onPointerUp={stopDrawing}
+                onPointerCancel={stopDrawing}
+                onMouseDown={(e) => e.preventDefault()} // Keep focus in a text box that was just opened
+                className={`block absolute ${tool === "text" ? "cursor-text" : "cursor-crosshair"}`}
+                style={canvasStyle}
+              />
+              <canvas ref={previewCanvasRef} className="block absolute pointer-events-none" style={canvasStyle} />
+              {textBox && (
+                <textarea
+                  autoFocus
+                  aria-label="Text to add"
+                  value={textBox.value}
+                  onChange={(e) => updateText({ ...textBox, value: e.target.value })}
+                  onBlur={commitText}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") updateText(null)
+                  }}
+                  className="absolute m-0 p-0 border-0 bg-transparent outline-dashed outline-1 outline-gray-600 resize-none overflow-hidden whitespace-pre"
+                  style={{
+                    left: `${textBox.x * zoom}px`,
+                    top: `${textBox.y * zoom}px`,
+                    width: `${textBoxWidth() * zoom}px`,
+                    height: `${textBox.value.split("\n").length * textSize * TEXT_LINE_HEIGHT * zoom}px`,
+                    color,
+                    font: `${textSize * zoom}px/${TEXT_LINE_HEIGHT} ${TEXT_FONT}`,
+                  }}
+                />
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Color Palette */}
-        <div className="bg-gray-300 p-2 border-t border-gray-400">
-          <div className="flex flex-wrap items-center gap-2 sm:gap-4">
+        {/* Color Palette - pressing a colour keeps focus, so text can be recoloured while typing */}
+        <div className="bg-gray-300 p-2 border-t border-gray-400" onMouseDown={(e) => e.preventDefault()}>
+          <div className="flex items-center gap-2 sm:gap-4">
             <div className="flex flex-wrap gap-1">
               {colors.map((c) => (
                 <Button
@@ -941,14 +1183,24 @@ export default function Component() {
                 />
               ))}
             </div>
-            <div className="flex items-center gap-3 ml-2">
-              <div className="flex flex-col items-center">
-                <div
-                  className="w-8 h-8 sm:w-10 sm:h-10 border-2 border-black shadow-inner"
-                  style={{ backgroundColor: color }}
-                ></div>
-                <span className="text-xs mt-1 font-mono hidden sm:block">{color}</span>
-              </div>
+            <div className="relative flex flex-col items-center flex-shrink-0">
+              <button
+                type="button"
+                className="w-8 h-8 sm:w-10 sm:h-10 border-2 border-black shadow-inner"
+                style={{ backgroundColor: color }}
+                onClick={() => colorInputRef.current?.click()}
+                title="Edit Colors..."
+              />
+              <input
+                ref={colorInputRef}
+                type="color"
+                aria-label="Custom color"
+                tabIndex={-1}
+                value={color}
+                onChange={(e) => setColor(e.target.value.toUpperCase())}
+                className="absolute bottom-0 w-px h-px opacity-0 pointer-events-none"
+              />
+              <span className="text-xs mt-1 font-mono hidden sm:block">{color}</span>
             </div>
           </div>
         </div>
@@ -964,17 +1216,63 @@ export default function Component() {
             </span>
             <span>
               <strong className="hidden sm:inline">Size: </strong>
-              <strong>{brushSize}px</strong>
+              <strong>{tool === "text" ? textSize : brushSize}px</strong>
+            </span>
+            <span>
+              <strong className="hidden sm:inline">Zoom: </strong>
+              <strong>{zoom * 100}%</strong>
             </span>
             <span className="hidden sm:block">
               History:{" "}
               <strong>
-                {historyStep + 1}/{history.length}
+                {history.step + 1}/{history.length}
               </strong>
             </span>
           </div>
         </div>
       </div>
+
+      <Dialog open={dialog !== null} onOpenChange={(open) => !open && setDialog(null)}>
+        <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-md max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {dialog === "help" ? "Help Topics" : dialog === "about" ? "About Paint" : "Nothing to paste"}
+            </DialogTitle>
+            <DialogDescription>
+              {dialog === "help"
+                ? "How to use the tools."
+                : dialog === "about"
+                  ? "A Microsoft Paint clone that runs in your browser."
+                  : "Copy a selection or an image first. If you copied an image from another app, try Ctrl+V."}
+            </DialogDescription>
+          </DialogHeader>
+          {dialog === "help" && (
+            <ul className="list-disc pl-5 space-y-2 text-sm">
+              <li>
+                <strong>Draw:</strong> pick a tool and a colour, then drag on the canvas. Size sets the line width.
+              </li>
+              <li>
+                <strong>Text:</strong> click where it should go and type. Click elsewhere to finish, or press Esc to
+                cancel.
+              </li>
+              <li>
+                <strong>Select:</strong> drag a box around part of the picture, then drag it to move it. Cut, Copy and
+                the Image menu work on the selection.
+              </li>
+              <li>
+                <strong>Shortcuts:</strong> Ctrl+Z undo, Ctrl+Y redo, Ctrl+A select all, Ctrl+X, C and V to cut, copy
+                and paste, Delete to clear the selection.
+              </li>
+              <li>
+                <strong>Big pictures:</strong> use Zoom Out in the View menu to see everything.
+              </li>
+            </ul>
+          )}
+          {dialog === "about" && (
+            <p className="text-sm">Your drawings stay in this browser tab. Use File, then Save, to keep one.</p>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
